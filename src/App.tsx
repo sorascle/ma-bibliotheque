@@ -225,7 +225,11 @@ export default function App() {
   async function fetchGoogleBooksInfo(isbn: string): Promise<any | null> {
     try {
       const res = await fetch(
-        `https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}&maxResults=1`
+        // country=US : sans pays explicite, l'API GB renvoie 403
+        // "Cannot determine user location" quand elle ne géolocalise pas
+        // l'IP appelante — et ce 403 sans en-têtes CORS se lit côté
+        // navigateur comme un "Failed to fetch". Problème documenté.
+        `https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}&maxResults=1&country=US`
       );
       if (!res.ok) return null; // quota atteint ou API indisponible
       const data = await res.json();
@@ -354,7 +358,13 @@ export default function App() {
             : (typeof doc.isbn === "string" ? doc.isbn : null),
         }));
 
-      setResults(mapped);
+      // MASQUAGE des résultats sans ISBN : notre fiche est clavée sur
+      // l'ISBN (clé de jointure OL/GB/collection), un résultat sans
+      // ISBN est une impasse (bouton "Voir" mort). On ne garde que
+      // ce qui est réellement ouvrable.
+      const ouvrables = mapped.filter((r) => r.isbn !== null);
+
+      setResults(ouvrables);
       setStatus("idle");
     } catch (err) {
       setStatus("error");
