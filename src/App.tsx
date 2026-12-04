@@ -116,15 +116,57 @@ export default function App() {
 
       const data = await res.json();
 
-      // Requête 2 : le nom de l'auteur (donnée morcelée dans l'API)
+      // Requête 2 : le nom de l'auteur (donnée morcelée dans l'API).
+      // Trois chances de le trouver, de la plus directe à la plus large :
+      // 1. le record ISBN liste l'auteur directement (cas le plus courant)
+      // 2. sinon, l'auteur vit dans le "work" parent — ex. 9782351786444
+      //    ("Dans la forêt", Gallmeister) où le record ISBN n'a PAS authors
+      // 3. en dernier recours, la recherche par ISBN donne author_name en texte
       let author = "Auteur inconnu";
-      if (data.authors?.[0]?.key) {
+      let authorKey = data.authors?.[0]?.key ?? null;
+
+      if (!authorKey && data.works?.[0]?.key) {
+        // Le record ISBN ne connaît pas l'auteur : demander au work parent.
+        // Dans le work, l'auteur est sous authors[0].author.key (un niveau
+        // de plus que dans le record ISBN).
+        try {
+          const workRes = await fetch(
+            `https://openlibrary.org${data.works[0].key}.json`
+          );
+          if (workRes.ok) {
+            const workData = await workRes.json();
+            authorKey =
+              workData.authors?.[0]?.author?.key ??
+              workData.authors?.[0]?.key ??
+              null;
+          }
+        } catch {
+          // échec réseau sur le work : on tente quand même le repli final
+        }
+      }
+
+      if (authorKey) {
         const authorRes = await fetch(
-          `https://openlibrary.org${data.authors[0].key}.json`
+          `https://openlibrary.org${authorKey}.json`
         );
         if (authorRes.ok) {
           const authorData = await authorRes.json();
           author = authorData.name ?? author;
+        }
+      }
+
+      if (author === "Auteur inconnu") {
+        // Dernier repli : l'API de recherche retrouve l'auteur par ISBN
+        try {
+          const searchRes = await fetch(
+            `https://openlibrary.org/search.json?isbn=${cleanIsbn}&fields=author_name&limit=1`
+          );
+          if (searchRes.ok) {
+            const searchData = await searchRes.json();
+            author = searchData.docs?.[0]?.author_name?.[0] ?? author;
+          }
+        } catch {
+          // même en échec, on garde la fiche avec "Auteur inconnu"
         }
       }
 
