@@ -107,9 +107,19 @@ export default function App() {
       );
 
       if (!res.ok) {
+        if (res.status === 404) {
+          // OL ne connaît pas ce livre (ex. ISBN 9782370736628).
+          // Dernier recours : construire toute la fiche depuis Google Books.
+          const gb = await bookFromGoogleBooks(cleanIsbn);
+          if (gb) {
+            setBook(gb);
+            setStatus("idle");
+            return;
+          }
+        }
         throw new Error(
           res.status === 404
-            ? "Aucun livre trouvé pour cet ISBN."
+            ? "Aucun livre trouvé pour cet ISBN (ni Open Library, ni Google Books)."
             : `L'API a répondu avec le code ${res.status}.`
         );
       }
@@ -202,11 +212,50 @@ export default function App() {
   // ============================================================
   // PARTIE 2 ter : ENRICHISSEMENT GOOGLE BOOKS (backup)
   // ============================================================
-  // Open Library reste la source primaire. Google Books n'est interrogé
-  // QUE si la fiche OL a des trous (auteur inconnu, pas de couverture,
-  // année absente...). L'ISBN sert de clé de jointure entre les deux
-  // bases. On ne remplit jamais les champs déjà remplis : les données OL
-  // (et l'isbn, et la note perso) ne sont pas écrasées.
+  // Open Library reste la source primaire. Google Books sert à deux choses :
+  // 1. COMBLER les trous d'une fiche OL incomplète (enrichFromGoogleBooks)
+  // 2. REMPLACER OL quand il ne connaît pas du tout le livre
+  //    (bookFromGoogleBooks — ex. ISBN 9782370736628)
+  // L'ISBN sert de clé de jointure entre les deux bases. Les données OL,
+  // l'isbn et la note perso ne sont jamais écrasées.
+
+  // Requête GB brute : renvoie volumeInfo si Google Books connaît cet
+  // ISBN, sinon null. Toutes les erreurs (quota, réseau, livre absent)
+  // se résorbent en null — les appelants décident quoi en faire.
+  async function fetchGoogleBooksInfo(isbn: string): Promise<any | null> {
+    try {
+      const res = await fetch(
+        `https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}&maxResults=1`
+      );
+      if (!res.ok) return null; // quota atteint ou API indisponible
+      const data = await res.json();
+      // q=isbn:... peut renvoyer zéro résultat (GB ne connaît pas le livre)
+      return data.items?.[0]?.volumeInfo ?? null;
+    } catch {
+      return null; // échec réseau
+    }
+  }
+
+  // Construit une fiche COMPLÈTE depuis Google Books seul.
+  // Utilisé quand OL répond 404 : GB devient alors la source principale.
+  async function bookFromGoogleBooks(isbn: string): Promise<Book | null> {
+    const info = await fetchGoogleBooksInfo(isbn);
+    if (!info) return null;
+    return {
+      isbn,
+      title: info.title ?? "Titre inconnu",
+      author: info.authors?.[0] ?? "Auteur inconnu",
+      year: info.publishedDate ?? "—",
+      publisher: info.publisher ?? "—",
+      pages: info.pageCount ? `${info.pageCount} pages` : "—",
+      coverUrl: info.imageLinks?.thumbnail
+        ? info.imageLinks.thumbnail.replace("http://", "https://")
+        : null,
+      subjects: info.categories ?? [],
+      description: info.description ?? "",
+    };
+  }
+
   async function enrichFromGoogleBooks(book: Book): Promise<Book> {
     // Qu'est-ce qui manque ? Si rien : on n'appelle même pas l'API,
     // pour épargner le quota (~1000 requêtes/jour sans clé).
@@ -225,38 +274,27 @@ export default function App() {
       return book; // fiche déjà complète : rien à faire
     }
 
-    try {
-      const res = await fetch(
-        `https://www.googleapis.com/books/v1/volumes?q=isbn:${book.isbn}&maxResults=1`
-      );
-      if (!res.ok) return book; // quota atteint ou API indisponible : on garde la fiche OL
+    const info = await fetchGoogleBooksInfo(book.isbn);
+    if (!info) return book; // GB indisponible ou ne connaît pas ce livre
 
-      const data = await res.json();
-      // q=isbn:... peut renvoyer zéro résultat (GB ne connaît pas le livre)
-      const info = data.items?.[0]?.volumeInfo;
-      if (!info) return book;
-
-      // Spread de book PUIS écrasements conditionnels : les champs OL
-      // restent par défaut, seuls les trous sont comblés par GB.
-      return {
-        ...book,
-        author: needsAuthor ? (info.authors?.[0] ?? book.author) : book.author,
-        year: needsYear ? (info.publishedDate ?? book.year) : book.year,
-        publisher: needsPublisher ? (info.publisher ?? book.publisher) : book.publisher,
-        pages: needsPages
-          ? (info.pageCount ? `${info.pageCount} pages` : book.pages)
-          : book.pages,
-        coverUrl: needsCover
-          ? (info.imageLinks?.thumbnail
-              ? info.imageLinks.thumbnail.replace("http://", "https://")
-              : null)
-          : book.coverUrl,
-        description: needsDescription ? (info.description ?? "") : book.description,
-        subjects: needsSubjects ? (info.categories ?? []) : book.subjects,
-      };
-    } catch {
-      return book; // échec réseau : la fiche OL reste utilisable telle quelle
-    }
+    // Spread de book PUIS écrasements conditionnels : les champs OL
+    // restent par défaut, seuls les trous sont comblés par GB.
+    return {
+      ...book,
+      author: needsAuthor ? (info.authors?.[0] ?? book.author) : book.author,
+      year: needsYear ? (info.publishedDate ?? book.year) : book.year,
+      publisher: needsPublisher ? (info.publisher ?? book.publisher) : book.publisher,
+      pages: needsPages
+        ? (info.pageCount ? `${info.pageCount} pages` : book.pages)
+        : book.pages,
+      coverUrl: needsCover
+        ? (info.imageLinks?.thumbnail
+            ? info.imageLinks.thumbnail.replace("http://", "https://")
+            : null)
+        : book.coverUrl,
+      description: needsDescription ? (info.description ?? "") : book.description,
+      subjects: needsSubjects ? (info.categories ?? []) : book.subjects,
+    };
   }
 
   // ============================================================
@@ -282,7 +320,7 @@ export default function App() {
       // ⚠️ fields= est OBLIGATOIRE : sans lui, l'API ne renvoie pas isbn.
       const res = await fetch(
         `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=20` +
-        `&fields=key,title,author_name,first_publish_year,publisher,cover_i,isbn`
+        `&fields=key,title,author_name,first_publish_year,publisher,cover_i,cover_edition_key,isbn`
       );
 
       if (!res.ok) {
@@ -301,9 +339,16 @@ export default function App() {
           author: doc.author_name?.[0] ?? "Auteur inconnu",
           year: doc.first_publish_year ? `${doc.first_publish_year}` : "—",
           publisher: doc.publisher?.[0] ?? "—",
+          // Cascade de couvertures SANS requête supplémentaire :
+          // 1. cover_i : l'ID de couverture (cas courant)
+          // 2. sinon cover_edition_key : la clé de l'édition qui porte
+          //    une couverture — gratuit aussi, il suffit de la demander
+          //    dans fields= (le même piège que isbn !)
           coverUrl: doc.cover_i
             ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-S.jpg`
-            : null,
+            : doc.cover_edition_key
+              ? `https://covers.openlibrary.org/b/olid/${doc.cover_edition_key}-S.jpg`
+              : null,
           isbn: Array.isArray(doc.isbn)
             ? (doc.isbn[0] ?? null)
             : (typeof doc.isbn === "string" ? doc.isbn : null),
@@ -672,8 +717,8 @@ export default function App() {
                           className="w-10 h-14 object-cover rounded"
                         />
                       ) : (
-                        <div className="w-10 h-14 rounded bg-stone-200 flex items-center justify-center">
-                          📕
+                        <div className="w-10 h-14 rounded bg-amber-100 border border-amber-200 flex items-center justify-center">
+                          📚
                         </div>
                       )}
 
