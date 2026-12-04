@@ -189,13 +189,73 @@ export default function App() {
         description,
       };
 
-      setBook(found);
+      setBook(await enrichFromGoogleBooks(found));
       setStatus("idle");
     } catch (err) {
       setStatus("error");
       setErrorMsg(
         err instanceof Error ? err.message : "Une erreur inattendue est survenue."
       );
+    }
+  }
+
+  // ============================================================
+  // PARTIE 2 ter : ENRICHISSEMENT GOOGLE BOOKS (backup)
+  // ============================================================
+  // Open Library reste la source primaire. Google Books n'est interrogé
+  // QUE si la fiche OL a des trous (auteur inconnu, pas de couverture,
+  // année absente...). L'ISBN sert de clé de jointure entre les deux
+  // bases. On ne remplit jamais les champs déjà remplis : les données OL
+  // (et l'isbn, et la note perso) ne sont pas écrasées.
+  async function enrichFromGoogleBooks(book: Book): Promise<Book> {
+    // Qu'est-ce qui manque ? Si rien : on n'appelle même pas l'API,
+    // pour épargner le quota (~1000 requêtes/jour sans clé).
+    const needsAuthor = book.author === "Auteur inconnu";
+    const needsYear = book.year === "—";
+    const needsPublisher = book.publisher === "—";
+    const needsPages = book.pages === "—";
+    const needsCover = book.coverUrl === null;
+    const needsDescription = book.description === "";
+    const needsSubjects = book.subjects.length === 0;
+
+    if (
+      !needsAuthor && !needsYear && !needsPublisher && !needsPages &&
+      !needsCover && !needsDescription && !needsSubjects
+    ) {
+      return book; // fiche déjà complète : rien à faire
+    }
+
+    try {
+      const res = await fetch(
+        `https://www.googleapis.com/books/v1/volumes?q=isbn:${book.isbn}&maxResults=1`
+      );
+      if (!res.ok) return book; // quota atteint ou API indisponible : on garde la fiche OL
+
+      const data = await res.json();
+      // q=isbn:... peut renvoyer zéro résultat (GB ne connaît pas le livre)
+      const info = data.items?.[0]?.volumeInfo;
+      if (!info) return book;
+
+      // Spread de book PUIS écrasements conditionnels : les champs OL
+      // restent par défaut, seuls les trous sont comblés par GB.
+      return {
+        ...book,
+        author: needsAuthor ? (info.authors?.[0] ?? book.author) : book.author,
+        year: needsYear ? (info.publishedDate ?? book.year) : book.year,
+        publisher: needsPublisher ? (info.publisher ?? book.publisher) : book.publisher,
+        pages: needsPages
+          ? (info.pageCount ? `${info.pageCount} pages` : book.pages)
+          : book.pages,
+        coverUrl: needsCover
+          ? (info.imageLinks?.thumbnail
+              ? info.imageLinks.thumbnail.replace("http://", "https://")
+              : null)
+          : book.coverUrl,
+        description: needsDescription ? (info.description ?? "") : book.description,
+        subjects: needsSubjects ? (info.categories ?? []) : book.subjects,
+      };
+    } catch {
+      return book; // échec réseau : la fiche OL reste utilisable telle quelle
     }
   }
 
