@@ -36,6 +36,12 @@ type SearchResult = {
   isbn: string | null;  // pour pouvoir ouvrir la fiche complète ensuite
 };
 
+// Pagination paresseuse (spec « Afficher plus », déc. 2026) :
+// PAGE_SIZE = ce qu'un clic révèle ; FETCH_SIZE = ce qu'une requête
+// OL charge d'un coup (2 lots d'avance : le 2e clic est instantané).
+const PAGE_SIZE = 12;
+const FETCH_SIZE = 24;
+
 export default function App() {
   // ============================================================
   // PARTIE 1 : L'ÉTAT DE L'APPLICATION
@@ -63,6 +69,13 @@ export default function App() {
   const [query, setQuery] = useState(""); // le texte tapé (mode titre)
   const [mode, setMode] = useState<"isbn" | "title">("isbn"); // quel onglet
   const [searched, setSearched] = useState(false); // a-t-on déjà cherché ?
+
+  // ---- 1 ter. PAGINATION PARESSEUSE --------------------------
+  // Trois états qui vivent ENSEMBLE :
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE); // combien d'éléments de results sont affichés
+  const [totalResults, setTotalResults] = useState(0);          // numFound renvoyé par l'API (le catalogue total)
+  const [loadedPage, setLoadedPage] = useState(1);             // dernière page OL déjà chargée
+  const [loadingMore, setLoadingMore] = useState(false);      // un lot est-il en vol ?
 
   // Quel espace afficher : la recherche, ou la collection
   const [view, setView] = useState<"search" | "collection">("search");
@@ -311,6 +324,33 @@ export default function App() {
   // ============================================================
   // PARTIE 2 bis : RECHERCHE PAR TITRE/AUTEUR (search API)
   // ============================================================
+  // Mapping doc OL → SearchResult (+ masquage des résultats sans ISBN :
+  // notre fiche est clavée sur l'ISBN, un résultat sans ISBN est une
+  // impasse). Partagé entre la recherche initiale et les lots suivants.
+  function mapDocs(docs: any[]): SearchResult[] {
+    const mapped: SearchResult[] = docs.map((doc: any) => ({
+      key: doc.key,
+      title: doc.title ?? "Titre inconnu",
+      author: doc.author_name?.[0] ?? "Auteur inconnu",
+      year: doc.first_publish_year ? `${doc.first_publish_year}` : "—",
+      publisher: doc.publisher?.[0] ?? "—",
+      // Cascade de couvertures SANS requête supplémentaire :
+      // 1. cover_i : l'ID de couverture (cas courant)
+      // 2. sinon cover_edition_key : la clé de l'édition qui porte
+      //    une couverture — gratuit aussi, il suffit de la demander
+      //    dans fields= (le même piège que isbn !)
+      coverUrl: doc.cover_i
+        ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-S.jpg`
+        : doc.cover_edition_key
+          ? `https://covers.openlibrary.org/b/olid/${doc.cover_edition_key}-S.jpg`
+          : null,
+      isbn: Array.isArray(doc.isbn)
+        ? (doc.isbn[0] ?? null)
+        : (typeof doc.isbn === "string" ? doc.isbn : null),
+    }));
+    return mapped.filter((r) => r.isbn !== null);
+  }
+
   async function searchByTitle(rawQuery: string) {
     const q = rawQuery.trim();
     if (q.length < 2) {
@@ -324,13 +364,18 @@ export default function App() {
     setResults([]);
     setBook(null);
     setSearched(true);
+    // Nouvelle recherche = pagination remise à zéro
+    setVisibleCount(PAGE_SIZE);
+    setTotalResults(0);
+    setLoadedPage(1);
 
     try {
       // encodeURIComponent : indispensable pour que les espaces et
       // accents d'une recherche soient transmis proprement dans l'URL.
       // ⚠️ fields= est OBLIGATOIRE : sans lui, l'API ne renvoie pas isbn.
+      // limit=FETCH_SIZE : on charge 2 lots d'avance, page=1 explicite.
       const res = await fetch(
-        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=20` +
+        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=${FETCH_SIZE}&page=1` +
         `&fields=key,title,author_name,first_publish_year,publisher,cover_i,cover_edition_key,isbn`
       );
 
@@ -340,44 +385,54 @@ export default function App() {
 
       const data = await res.json();
 
-      // On mappe chaque "doc" vers notre format SearchResult.
-      // isbn peut être un tableau OU une string selon les docs.
-      const mapped: SearchResult[] = data.docs
-        .slice(0, 12) // on limite à 12 résultats affichés
-        .map((doc: any) => ({
-          key: doc.key,
-          title: doc.title ?? "Titre inconnu",
-          author: doc.author_name?.[0] ?? "Auteur inconnu",
-          year: doc.first_publish_year ? `${doc.first_publish_year}` : "—",
-          publisher: doc.publisher?.[0] ?? "—",
-          // Cascade de couvertures SANS requête supplémentaire :
-          // 1. cover_i : l'ID de couverture (cas courant)
-          // 2. sinon cover_edition_key : la clé de l'édition qui porte
-          //    une couverture — gratuit aussi, il suffit de la demander
-          //    dans fields= (le même piège que isbn !)
-          coverUrl: doc.cover_i
-            ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-S.jpg`
-            : doc.cover_edition_key
-              ? `https://covers.openlibrary.org/b/olid/${doc.cover_edition_key}-S.jpg`
-              : null,
-          isbn: Array.isArray(doc.isbn)
-            ? (doc.isbn[0] ?? null)
-            : (typeof doc.isbn === "string" ? doc.isbn : null),
-        }));
-
-      // MASQUAGE des résultats sans ISBN : notre fiche est clavée sur
-      // l'ISBN (clé de jointure OL/GB/collection), un résultat sans
-      // ISBN est une impasse (bouton "Voir" mort). On ne garde que
-      // ce qui est réellement ouvrable.
-      const ouvrables = mapped.filter((r) => r.isbn !== null);
-
-      setResults(ouvrables);
+      // numFound = taille du catalogue TOTAL pour cette requête,
+      // y compris ce qu'on n'a pas encore chargé.
+      setTotalResults(data.numFound ?? 0);
+      setResults(mapDocs(data.docs));
       setStatus("idle");
     } catch (err) {
       setStatus("error");
       setErrorMsg(
         err instanceof Error ? err.message : "Une erreur inattendue est survenue."
       );
+    }
+  }
+
+  // « Afficher plus » : deux missions dans l'ordre.
+  // 1. RÉVÉLER : montrer les 12 suivants DU LOT DÉJÀ CHARGÉ (instantané)
+  // 2. RAVITAILLER : si le lot est épuisé, charger la page OL suivante
+  //    en arrière-plan — on ne paie une requête que quand c'est nécessaire.
+  async function loadMoreResults() {
+    const nextVisible = visibleCount + PAGE_SIZE;
+    setVisibleCount(nextVisible);
+
+    // Lot déjà chargé ? Révélation locale, zéro requête.
+    if (nextVisible <= results.length) return;
+    // Catalogue épuisé ? Rien à charger non plus.
+    if (results.length >= totalResults) return;
+    // Requête déjà en vol ? On ignore les doubles clics.
+    if (loadingMore) return;
+
+    setLoadingMore(true);
+    try {
+      const res = await fetch(
+        `https://openlibrary.org/search.json?q=${encodeURIComponent(query.trim())}&limit=${FETCH_SIZE}&page=${loadedPage + 1}` +
+        `&fields=key,title,author_name,first_publish_year,publisher,cover_i,cover_edition_key,isbn`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        // Anti-doublon défensif : le catalogue OL bouge, deux pages
+        // peuvent se chevaucher — on n'ajoute que les nouveaux.
+        const dejaLa = new Set(results.map((r) => r.key));
+        const nouveaux = mapDocs(data.docs).filter((r) => !dejaLa.has(r.key));
+        setResults([...results, ...nouveaux]);
+        setLoadedPage(loadedPage + 1);
+      }
+      // res pas ok : on garde l'affichage tel quel, un nouveau clic retentera
+    } catch {
+      // échec réseau : idem, pas de blocage de l'interface
+    } finally {
+      setLoadingMore(false);
     }
   }
 
@@ -717,10 +772,16 @@ export default function App() {
             {mode === "title" && results.length > 0 && !book && (
               <div className="mt-6">
                 <h2 className="font-semibold mb-3">
-                  {results.length} résultat{results.length > 1 ? "s" : ""}
+                  {Math.min(visibleCount, results.length)} affiché
+                  {Math.min(visibleCount, results.length) > 1 ? "s" : ""}
+                  {totalResults > results.length && (
+                    <span className="font-normal text-stone-500">
+                      {" "}sur ~{totalResults}
+                    </span>
+                  )}
                 </h2>
                 <ul className="grid grid-cols-1 gap-2">
-                  {results.map((r) => (
+                  {results.slice(0, visibleCount).map((r) => (
                     <li
                       key={r.key}
                       className="rounded-lg border border-stone-200 bg-white px-4 py-3
@@ -770,6 +831,20 @@ export default function App() {
                     </li>
                   ))}
                 </ul>
+
+                {/* Bouton « Afficher plus » : visible s'il reste du
+                    déjà-chargé (révélation) OU du catalogue à charger. */}
+                {(visibleCount < results.length || results.length < totalResults) && (
+                  <button
+                    onClick={loadMoreResults}
+                    disabled={loadingMore}
+                    className="mt-3 w-full rounded-lg border border-stone-300 bg-white
+                               py-2.5 font-medium text-stone-700
+                               hover:bg-stone-100 transition-colors disabled:opacity-50"
+                  >
+                    {loadingMore ? "Chargement…" : "Afficher plus"}
+                  </button>
+                )}
               </div>
             )}
 
