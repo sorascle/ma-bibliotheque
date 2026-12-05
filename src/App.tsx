@@ -36,6 +36,50 @@ type SearchResult = {
   isbn: string | null;  // pour pouvoir ouvrir la fiche complète ensuite
 };
 
+// Mini-couverture d'un résultat de recherche.
+// Uniformisation des couvertures (option 3, déc. 2026) : on montre
+// d'abord la couverture de l'ÉDITION EXACTE que le bouton « Voir »
+// ouvrira — le service covers.openlibrary.org accepte une clé ISBN
+// directement dans l'URL d'image (zéro requête API, le navigateur
+// charge l'image comme n'importe quelle balise <img>). Si cette
+// édition n'a pas de couverture, l'image 404 : onError bascule sur
+// le repli work (cover_i / cover_edition_key de la recherche), puis
+// sur le placeholder ambre. Résultat : liste et fiche lisent la
+// même source — la couverture de l'édition, pas celle de l'œuvre.
+function ResultCover({ isbn, workCoverUrl, title }: {
+  isbn: string | null;
+  workCoverUrl: string | null;
+  title: string;
+}) {
+  // Index du candidat en cours DANS CETTE LIGNE uniquement : chaque
+  // résultat gère sa propre chaîne de repli, indépendamment des autres.
+  const [candidate, setCandidate] = useState(0);
+
+  const candidates = [
+    isbn ? `https://covers.openlibrary.org/b/isbn/${isbn}-S.jpg` : null,
+    workCoverUrl,
+  ].filter((c): c is string => c !== null);
+
+  // Tous les candidats ont échoué → placeholder ambre.
+  if (candidate >= candidates.length) {
+    return (
+      <div className="w-10 h-14 rounded bg-amber-100 border border-amber-200
+                      flex items-center justify-center">
+        📚
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={candidates[candidate]}
+      alt={`Couverture de ${title}`}
+      className="w-10 h-14 object-cover rounded"
+      onError={() => setCandidate(candidate + 1)}
+    />
+  );
+}
+
 // Pagination paresseuse (spec « Afficher plus », déc. 2026) :
 // PAGE_SIZE = ce qu'un clic révèle ; FETCH_SIZE = ce qu'une requête
 // OL charge d'un coup (2 lots d'avance : le 2e clic est instantané).
@@ -805,18 +849,13 @@ export default function App() {
                       className="rounded-lg border border-stone-200 bg-white px-4 py-3
                                  flex items-center gap-4"
                     >
-                      {/* mini couverture (ou placeholder) */}
-                      {r.coverUrl ? (
-                        <img
-                          src={r.coverUrl}
-                          alt={`Couverture de ${r.title}`}
-                          className="w-10 h-14 object-cover rounded"
-                        />
-                      ) : (
-                        <div className="w-10 h-14 rounded bg-amber-100 border border-amber-200 flex items-center justify-center">
-                          📚
-                        </div>
-                      )}
+                      {/* mini couverture : édition exacte en priorité
+                          (clé ISBN), repli work, puis placeholder ambre */}
+                      <ResultCover
+                        isbn={r.isbn}
+                        workCoverUrl={r.coverUrl}
+                        title={r.title}
+                      />
 
                       {/* titre + infos */}
                       <div className="flex-1 min-w-0">
