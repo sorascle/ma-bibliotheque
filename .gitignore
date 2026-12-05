@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Clé API (Vite charge .env, git doit l’ignorer)
+.env
+.env.*

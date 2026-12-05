@@ -224,12 +224,19 @@ export default function App() {
   // se résorbent en null — les appelants décident quoi en faire.
   async function fetchGoogleBooksInfo(isbn: string): Promise<any | null> {
     try {
+      // Clé API Google Books optionnelle, définie dans le fichier .env
+      // du projet (VITE_GOOGLE_BOOKS_API_KEY=...). Sans clé : quota
+      // anonyme, partagé par IP — vite épuisé (429). Avec clé : ~1000
+      // requêtes/jour rien qu'à nous.
+      const gbKey = import.meta.env.VITE_GOOGLE_BOOKS_API_KEY as string | undefined;
+
       const res = await fetch(
         // country=US : sans pays explicite, l'API GB renvoie 403
         // "Cannot determine user location" quand elle ne géolocalise pas
         // l'IP appelante — et ce 403 sans en-têtes CORS se lit côté
         // navigateur comme un "Failed to fetch". Problème documenté.
-        `https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}&maxResults=1&country=US`
+        `https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}&maxResults=1&country=US` +
+        (gbKey ? `&key=${gbKey}` : "")
       );
       if (!res.ok) return null; // quota atteint ou API indisponible
       const data = await res.json();
