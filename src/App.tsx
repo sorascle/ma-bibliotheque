@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import BarcodeScanner from "./BarcodeScanner";
 
 // ============================================================
@@ -76,6 +76,24 @@ export default function App() {
   const [totalResults, setTotalResults] = useState(0);          // numFound renvoyé par l'API (le catalogue total)
   const [loadedPage, setLoadedPage] = useState(1);             // dernière page OL déjà chargée
   const [loadingMore, setLoadingMore] = useState(false);      // un lot est-il en vol ?
+
+  // ---- 1 quater. MÉMOIRE DE DÉFILEMENT ------------------------
+  // Ouvrir une fiche cache la liste : le navigateur, privé de la
+  // hauteur de page, remonte le défilement à zéro. On photographie
+  // la position AVANT l'ouverture pour la restituer à la fermeture.
+  const savedScrollRef = useRef<number | null>(null);
+
+  // Restitution : quand la fiche se referme, la liste repeint PUIS
+  // on redescend. requestAnimationFrame attend ce repeint : sans lui,
+  // le scrollTo s'exécuterait avant que la hauteur de page soit
+  // rétablie, et le navigateur l'ignorerait.
+  useEffect(() => {
+    if (book === null && savedScrollRef.current !== null) {
+      const y = savedScrollRef.current;
+      savedScrollRef.current = null;
+      requestAnimationFrame(() => window.scrollTo({ top: y }));
+    }
+  }, [book]);
 
   // Quel espace afficher : la recherche, ou la collection
   const [view, setView] = useState<"search" | "collection">("search");
@@ -819,7 +837,12 @@ export default function App() {
 
                       {/* bouton Voir */}
                       <button
-                        onClick={() => r.isbn && searchBook(r.isbn)}
+                        onClick={() => {
+                          if (r.isbn) {
+                            savedScrollRef.current = window.scrollY;
+                            searchBook(r.isbn);
+                          }
+                        }}
                         disabled={!r.isbn}
                         className="text-sm rounded-lg border border-stone-300 px-3 py-1.5
                                    hover:bg-stone-100 disabled:opacity-40
@@ -915,7 +938,10 @@ export default function App() {
                   >
                     {/* le titre est cliquable → ouvre la fiche (section 4) */}
                     <button
-                      onClick={() => setBook(b)}
+                      onClick={() => {
+                        savedScrollRef.current = window.scrollY;
+                        setBook(b);
+                      }}
                       className="font-medium text-left hover:text-amber-700
                                  transition-colors"
                     >
